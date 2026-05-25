@@ -1,0 +1,13 @@
+{
+  "name": "calendar — your Solid pod",
+  "short_name": "calendar",
+  "description": "Events on your pod (iCalendar Vevent model).",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef1fb",
+  "theme_color": "#4f6ef0",
+  "icons": [
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
