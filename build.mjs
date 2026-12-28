@@ -14,5 +14,5 @@ await build({
   external: ['crypto']
 })
 // A ready-made bundle that defines the global PonderSourceModules.
-await build({ ...common, entryPoints: { 'data-modules': 'vendor/data-modules-4e1a78a.js' } })
+await build({ ...common, entryPoints: { 'data-modules': 'vendor/data-modules-7885378.js' } })
 for (const file of ['index.html', 'style.css', 'manifest.json', 'favicon.svg']) copyFileSync(file, `${outdir}/${file}`)

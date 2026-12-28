@@ -15,15 +15,34 @@ What is specific to this app. The rules that all our forks share are in
 | --- | --- |
 | `app.js`, `index.html`, `style.css` | The page, close to upstream. |
 | `src/dates.js` | Days, time zones, repeats, and what the form changes. No page or storage. |
-| `src/storage.js` | The events of the connected storage. |
-| `vendor/data-modules-4e1a78a.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 4e1a78a. A script of its own that sets `PonderSourceModules`. |
+| `src/storage.js` | The events of the connected storage, and moving the JSON events. |
+| `src/native.js` | How an event goes into the own format of a storage and comes back. |
+| `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 (merged in [PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
 | `atomic/calendar-<version>.js` | The version for an Atomic drive: one module that exports `view()`, with no build step. `src/dates.js` uses its date functions. |
 
 ## Storage
 
-- On a Solid Pod we use `calendar.native({backend: 'solid'})` of the data module,
-  not `nativeSolid()`. Only `native()` looks in the type indexes, so only that
-  finds events of other apps. It also registers the folder of new events.
+- On Solid, Linked Web Storage, NextGraph and Atomic we use `calendar.native()`
+  through `nativeSession()` of the data modules, not `nativeSolid()`. Only
+  `native()` looks in the type indexes of a Pod, so only that finds events of
+  other apps. The session keeps a copy in IndexedDB, sends changes later when
+  there is no connection, and remembers the account until someone disconnects.
+- The session compares records one field at a time. `src/native.js` therefore puts
+  start, end and duration in one field, `when`: a start from one device with an
+  end from another could be a time that nobody chose. When two devices change the
+  same field, both versions stay and the second gets a new uid.
+- `IDENTITY` has every field that a person can see, not only the uid. The session
+  uses it to find an event of which the answer got lost. Only the uid would not
+  do, because an event in Atomic has none.
+- Atomic's `event-v1` has no field for the uid, for a time zone outside a series,
+  or for a changed day of a series. So a single event is saved with the offset of
+  its time zone, which keeps the moment. An event without a known zone and a
+  changed day are refused, with the reason. A series keeps its named zone.
+- `moveAll()` moves the JSON events. It deletes an original only after `adopt()`
+  read the new version back complete. The events of one uid move together or not
+  at all. On Atomic two events that are equal but for the uid become one.
+- A login on Linked Web Storage doesn't survive a reload. The page then shows the
+  copy, and says that there is no connection.
 - Only `/calendar/events/` is cached, because on a Solid Pod `/calendar/` also
   has the native documents, which rs.js would sync for nothing.
 - `src/storage.js` writes the JSON documents itself, in the module's format:

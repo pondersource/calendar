@@ -1,17 +1,33 @@
 // The events of the storage that someone connected, or of this browser as long
 // as they connect none, through the shared Calendar data module.
 //
-// - Every storage: one JSON document per event, /calendar/events/<id>.json.
-// - A Solid Pod: new events are iCalendar-RDF documents, which other apps can
-//   find through the private type index. The JSON events of before are shown
-//   next to them, and a change goes back to where the event came from.
+// - Solid, Linked Web Storage, NextGraph and Atomic: new events are in the own
+//   format of that storage, where other apps can find them. A copy on this
+//   device makes them work without a connection.
+// - Every other storage: one JSON document per event, /calendar/events/<id>.json.
+//
+// The JSON events of before are shown next to the others, and a change goes back
+// to where the event came from. moveAll() moves them to the own format.
+import { asCopy, eventOf, IDENTITY, KEEP_BOTH, newRecord, recordOf, records } from './native.js'
 
+/** For the fields of a record that a storage could not keep. */
+const WORDS = {
+  when: 'its exact times', recurrence: 'how it repeats', recurrenceId: 'which day of a series it replaces',
+  sources: 'what another calendar stored with it'
+}
 const FOLDER = '/calendar/events/'
 
-export function openEvents(remoteStorage, onChange) {
+/**
+ * `nativeSession` is the one of the data modules. `onChange()` is called when the
+ * page has to be drawn again, and `onConflict(title)` when an event became two.
+ */
+export function openEvents(remoteStorage, { nativeSession, onChange, onConflict = () => {}, ...options }) {
   const json = remoteStorage.scope(FOLDER)
   const calendar = remoteStorage.calendar
-  let pod // The Pod's events, while one is connected
+  const skipped = new Set()
+  let state = { connected: false, syncing: false, unsent: 0 }
+  let left = 0 // Changes that had not been sent when someone disconnected
+  let shown = 0
   let timer
   const fileOf = id => encodeURIComponent(id) + '.json'
   // The module's own create() first asks the server whether the new random id
@@ -42,90 +58,87 @@ export function openEvents(remoteStorage, onChange) {
     }, 50)
   }
 
-  function openPod() {
-    const session = remoteStorage.solid.getSession()
-    const mine = pod = {
-      items: new Map(), loading: false, error: undefined, skipped: 0, writes: 0,
-      records: calendar.native({
-        backend: 'solid', webId: session.info.webId, root: remoteStorage.solid.getPodURL(),
-        async fetch(...request) {
-          const response = await session.fetch(...request)
-          // Otherwise a login that ended would look like an empty calendar.
-          if (response.status === 401) throw new Error('Your Solid login has ended. Connect again.')
-          return response
-        },
-        onUnreadable(address, error) {
-          mine.unreadable++
-          console.warn(`Skipped ${address}: ${error.message}`)
-        }
+  // Before the session gets to hear it, because it then forgets what it has.
+  remoteStorage.on('disconnected', () => { left = state.unsent; skipped.clear() })
+  remoteStorage.on('connected', () => { left = 0 })
+  const session = nativeSession(remoteStorage, {
+    name: 'calendar', identity: IDENTITY, keepBoth: KEEP_BOTH,
+    open(connection) {
+      const native = calendar.native({
+        ...connection,
+        onUnreadable(address, error) { skipped.add(address); connection.onUnreadable(address, error) }
       })
-    }
-    loadPod()
-  }
-
-  /** Solid doesn't tell about changes of other apps, so the page asks for this when someone returns to it. */
-  async function loadPod() {
-    const mine = pod
-    if (!mine || mine.loading) return
-    mine.loading = true
-    changed()
-    try {
-      let events, writes
-      do {
-        writes = mine.writes
-        mine.unreadable = 0
-        events = await mine.records.getAll()
-        // What was saved while it was reading may be missing from the result.
-      } while (writes !== mine.writes)
-      mine.items = new Map(Object.entries(events))
-      mine.skipped = mine.unreadable
-      mine.error = undefined
-    } catch (error) {
-      mine.error = error.message
-    }
-    mine.loading = false
-    if (mine === pod) changed()
-  }
-
-  /** One change in the Pod. Its result is shown at once, without reading all events again. */
-  async function write(change) {
-    const mine = pod
-    if (!mine) throw new Error('The Solid Pod is no longer connected.')
-    await change(mine)
-    mine.writes++
-  }
-
-  function connected() {
-    if (remoteStorage.backend === 'solid') openPod()
-    else pod = undefined
-    changed()
-  }
-
-  remoteStorage.on('connected', connected)
-  remoteStorage.on('disconnected', () => { pod = undefined; changed() })
+      const all = records(native, connection.backend)
+      return { ...all, getAll() { skipped.clear(); return all.getAll() } }
+    },
+    asCopy(record) { onConflict(record.title); return asCopy(record) },
+    onChange: changed,
+    onStatus(status) { state = status; changed() },
+    ...options
+  })
   remoteStorage.on('ready', changed)
   json.on('change', changed)
-  if (remoteStorage.connected && !pod) connected()
+
+  async function nativeItems() {
+    const items = await session.current?.list() || []
+    shown = items.length
+    return items.map(({ id, nativeId, record, unsent, error }) =>
+      ({ id, source: 'native', event: eventOf(record, nativeId || id), unsent, error, saved: Boolean(nativeId) }))
+  }
+
+  function native() {
+    if (!session.current) throw new Error('This storage is no longer connected.')
+    return session.current
+  }
+
+  /** Moves the events of one uid together: a series would show a day twice without its changed days. */
+  async function move(items, backend) {
+    const current = native()
+    const before = new Set((await current.list()).map(({ id }) => id))
+    const made = []
+    try {
+      // The changed days first: these are what a storage may not be able to keep.
+      for (const { event } of [...items].sort((a, b) => Boolean(b.event.recurrenceId) - Boolean(a.event.recurrenceId))) {
+        made.push(await current.adopt(newRecord(event, backend)))
+      }
+      for (const { id, event } of items) {
+        const { sources, ...now } = await json.getObject(fileOf(id), false) || {}
+        if (JSON.stringify(now) !== JSON.stringify(event.sources.json)) throw new Error('It was changed in the meantime.')
+      }
+    } catch (error) {
+      for (const id of made) if (!before.has(id)) await current.delete(id)
+      throw error.lost ? new Error(`This storage can’t keep ${error.lost.map(name => WORDS[name] || `“${name}”`).join(', ')}.`) : error
+    }
+    for (const { id } of items) await calendar.delete(id)
+  }
 
   return {
-    async list() {
-      return [
-        ...await jsonItems(),
-        ...[...pod?.items || []].map(([id, event]) => ({ id, source: 'pod', event }))
-      ]
-    },
-    /** What the page should tell about the Pod. */
+    async list() { return [...await jsonItems(), ...await nativeItems()] },
+    /**
+     * What the page should tell. `backend` is undefined for a storage without a
+     * format of its own.
+     */
     get status() {
-      return pod ? { loading: pod.loading, error: pod.error, skipped: pod.skipped } : {}
+      return { ...state, backend: session.backend, loading: state.syncing && !shown, skipped: skipped.size, left }
     },
-    refresh: loadPod,
+    ready: session.ready,
+    sync: session.sync,
+    close: session.close,
     async create(event) {
-      if (!pod) return void await save(crypto.randomUUID(), event)
-      await write(async mine => { const id = await mine.records.create(event); mine.items.set(id, event) })
+      if (session.current) await session.current.create(newRecord(event, session.backend))
+      else await save(crypto.randomUUID(), event)
     },
     async update({ id, source }, changes) {
-      if (source === 'pod') {
-        return write(async mine => { const event = await mine.records.update(id, changes); mine.items.set(id, event) })
+      if (source === 'native') {
+        const before = await native().get(id)
+        if (!before) throw new Error('This event was deleted.')
+        const event = { ...eventOf(before, id), ...changes }
+        const after = 'start' in changes || 'end' in changes || event.recurrenceId
+          ? newRecord(event, session.backend) : recordOf(event, session.backend)
+        // `uid` is not a field of the form, and Atomic has none.
+        const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(name => name !== 'uid')
+        return void await native().update(id, Object.fromEntries(names
+          .filter(name => JSON.stringify(before[name]) !== JSON.stringify(after[name])).map(name => [name, after[name]])))
       }
       const value = await json.getObject(fileOf(id), false)
       if (!value) throw new Error('This event was deleted.')
@@ -134,10 +147,30 @@ export function openEvents(remoteStorage, onChange) {
       await save(id, next)
     },
     async remove({ id, source }) {
-      if (source === 'pod') {
-        return write(async mine => { await mine.records.delete(id); mine.items.delete(id) })
+      if (source === 'native') await native().delete(id)
+      else await calendar.delete(id)
+    },
+    /** Back to the event as the storage has it, after that refused a change. */
+    undo: ({ id }) => native().revert(id),
+    /**
+     * Moves the JSON events to the own format of the storage. An original is only
+     * deleted after its new version was read back complete. Gives how many moved,
+     * and [{title, reason}] of those that stay.
+     */
+    async moveAll() {
+      const groups = new Map()
+      for (const item of await jsonItems()) groups.set(item.event.uid, [...groups.get(item.event.uid) || [], item])
+      const result = { moved: 0, stayed: [] }
+      for (const items of groups.values()) {
+        try {
+          await move(items, session.backend)
+          result.moved += items.length
+        } catch (error) {
+          for (const { event } of items) result.stayed.push({ title: event.title, reason: error.message })
+        }
       }
-      await calendar.delete(id)
+      changed()
+      return result
     }
   }
 }

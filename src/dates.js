@@ -71,6 +71,19 @@ const exact = time => instantOf(localPart(time), time)
 export const unknownZone = event =>
   event.start.timezone && !clockOf(event.start.timezone) ? event.start.timezone : undefined
 
+/** The same moment, with the offset of its time zone instead of the name. */
+export function pinned(time) {
+  if (isDay(time) || offsetOf(time)) return time
+  if (!clockOf(time.timezone)) {
+    throw new Error(time.timezone ? `The time zone “${time.timezone}” is unknown here, so the time could change.`
+      : 'This event has no time zone, so its time could change.')
+  }
+  const ms = exact(time), local = localOf(ms, time)
+  const minutes = Math.round((Date.parse(local + 'Z') - ms) / 60000)
+  const two = number => String(number).padStart(2, '0')
+  return { value: `${local}${minutes < 0 ? '-' : '+'}${two(Math.floor(Math.abs(minutes) / 60))}:${two(Math.abs(minutes) % 60)}` }
+}
+
 // --- the days of one event ---
 
 function durationOf(event) {
