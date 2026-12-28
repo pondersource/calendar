@@ -41,7 +41,7 @@ test('an event is saved, changed and deleted', async ({ page, storage }) => {
   await open(page);
   await button(page, '+ Event').click();
   await button(page, 'Save').click();
-  await expect(page.getByRole('alert')).toHaveText('Add a title');
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Add a title');
   await page.getByRole('textbox', { name: 'Title' }).fill('Choir');
   await page.getByRole('textbox', { name: 'Location' }).fill('Town hall');
   await page.getByLabel('Start', { exact: true }).fill('19:30');
@@ -136,6 +136,32 @@ test('changes made offline are saved when the connection is back', async ({ page
   storage.offline = false;
   await storage.notify();
   await expect.poll(() => titles(storage)).toEqual(['Lunch']);
+});
+
+test('an edit that another device replaced is shown and can be taken back', async ({ page, storage }) => {
+  await storage.write(dentistPath, dentist);
+  await open(page);
+  storage.offline = true;
+  await event(page, 'Dentist').getByRole('button', { name: 'Dentist' }).click();
+  await page.getByRole('textbox', { name: 'Location' }).fill('Main Street 1');
+  await button(page, 'Save').click();
+  await expect(event(page, 'Dentist')).toContainText('Main Street 1');
+  await storage.write(dentistPath, { ...dentist, start: amsterdam('2026-09-14T09:15:00') });
+  storage.offline = false;
+  await storage.notify();
+
+  const notice = page.getByRole('alert');
+  await expect(notice).toContainText('“Dentist” was changed on another device too. That version replaced yours.');
+  await expect(notice.getByRole('listitem')).toHaveText([
+    'When: 2026-09-14 09:15 – 09:30. Yours: 2026-09-14 09:00 – 09:30',
+    'Location: empty. Yours: Main Street 1',
+  ]);
+  // It is not lost when the page closes.
+  await page.reload();
+  await button(page, 'Use my version').click();
+  await expect(notice).toBeEmpty();
+  await expect(event(page, 'Dentist')).toContainText('Main Street 1');
+  await expect.poll(() => storage.json(dentistPath)).toMatchObject({ location: 'Main Street 1', start: dentist.start });
 });
 
 test.describe('without a connection', () => {

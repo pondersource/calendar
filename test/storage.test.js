@@ -4,6 +4,14 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import { openEvents } from '../src/storage.js'
 
+/** The part of a browser's localStorage that the app uses. */
+const kept = new Map()
+globalThis.localStorage = {
+  getItem: key => kept.get(key) ?? null,
+  setItem: (key, value) => { kept.set(key, value) },
+  removeItem: key => { kept.delete(key) }
+}
+
 const RemoteStorage = createRequire(import.meta.url)('remotestoragejs')
 const { Calendar } = new Function(readFileSync(new URL('../vendor/data-modules-4e1a78a.js', import.meta.url), 'utf8') +
   ';return PonderSourceModules')()
@@ -35,6 +43,7 @@ function fakePod(documents = {}) {
 
 /** A real remoteStorage.js that keeps its data in memory. `connect` plays the login of a Pod. */
 async function start() {
+  kept.clear()
   const remoteStorage = new RemoteStorage({ modules: [Calendar] })
   remoteStorage.access.claim('calendar', 'rw')
   remoteStorage.caching.enable('/calendar/events/')
@@ -113,4 +122,22 @@ test('a login that ended does not look like an empty calendar', async () => {
   await settled()
   assert.match(store.status.error, /login has ended/)
   assert.deepEqual(await titles(store), [['pod', 'A']])
+})
+
+test('remembers an edit that another device replaced, and saves it again', async () => {
+  const { store, remoteStorage } = await start()
+  await store.create({ ...event, title: 'Mine' })
+  const client = remoteStorage.scope('/calendar/events/')
+  const [path] = Object.keys(await client.getListing('', false))
+  const mine = await client.getObject(path, false)
+  const now = { ...mine, title: 'Theirs' }
+  await client.storeObject('event', path, now)
+  // What rs.js emits when both devices changed the document.
+  remoteStorage.local._emit('change', { path: '/calendar/events/' + path, origin: 'conflict', oldValue: mine, newValue: now })
+
+  const [edit] = store.replaced.list()
+  assert.deepEqual(edit.changes, [{ label: 'Title', mine: 'Mine', now: 'Theirs' }])
+  await store.replaced.restore(edit.path)
+  assert.deepEqual((await store.list()).map(({ event }) => event.title), ['Mine'])
+  assert.deepEqual(store.replaced.list(), [])
 })

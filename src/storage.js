@@ -6,13 +6,30 @@
 //   find through the private type index. The JSON events of before are shown
 //   next to them, and a change goes back to where the event came from.
 
+import { placeOf } from './dates.js'
+import { replacedEdits } from './replaced.js'
+
 const FOLDER = '/calendar/events/'
+
+/** What the page shows of an event, for the notice of an edit that was replaced. */
+function shown(event) {
+  const { first, start, last, lastDay, end } = placeOf(event)
+  const when = start ? `${first} ${start} – ${lastDay === first ? '' : lastDay + ' '}${end}`
+    : last === first ? first : `${first} – ${last}`
+  return { Title: event.title, When: when, Location: event.location, Notes: event.description }
+}
 
 export function openEvents(remoteStorage, onChange) {
   const json = remoteStorage.scope(FOLDER)
   const calendar = remoteStorage.calendar
   let pod // The Pod's events, while one is connected
   let timer
+  const replaced = replacedEdits(json, {
+    type: 'event', folder: '',
+    fields(value) {
+      try { return shown(calendar.fromJSON(value)) } catch { return { Event: 'can’t be read' } }
+    }
+  })
   const fileOf = id => encodeURIComponent(id) + '.json'
   // The module's own create() first asks the server whether the new random id
   // exists, which fails offline, and its update() can't remove a field.
@@ -102,7 +119,7 @@ export function openEvents(remoteStorage, onChange) {
   }
 
   remoteStorage.on('connected', connected)
-  remoteStorage.on('disconnected', () => { pod = undefined; changed() })
+  remoteStorage.on('disconnected', () => { pod = undefined; replaced.clear(); changed() })
   remoteStorage.on('ready', changed)
   json.on('change', changed)
   if (remoteStorage.connected && !pod) connected()
@@ -119,6 +136,8 @@ export function openEvents(remoteStorage, onChange) {
       return pod ? { loading: pod.loading, error: pod.error, skipped: pod.skipped } : {}
     },
     refresh: loadPod,
+    /** Edits of JSON events that another device replaced. The Pod refuses such an edit instead. */
+    replaced,
     async create(event) {
       if (!pod) return void await save(crypto.randomUUID(), event)
       await write(async mine => { const id = await mine.records.create(event); mine.items.set(id, event) })
