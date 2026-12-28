@@ -1,7 +1,19 @@
 {
+  "name": "calendar",
   "private": true,
+  "description": "A month calendar with your events in your own storage",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "build": "node build.mjs",
+    "test": "TZ=Europe/Amsterdam node --test --test-force-exit && TZ=America/Los_Angeles node --test --test-force-exit"
+  },
+  "dependencies": {
+    "ical.js": "2.2.1",
+    "remotestorage-widget": "file:vendor/remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz",
+    "remotestoragejs": "file:vendor/remotestoragejs-2.0.0-beta.10-pondersource.10-atomic.1.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
