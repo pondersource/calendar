@@ -1,7 +1,7 @@
 {
-  "name": "calendar — your Solid pod",
+  "name": "Calendar",
   "short_name": "calendar",
-  "description": "Events on your pod (iCalendar Vevent model).",
+  "description": "Events in your own storage.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
