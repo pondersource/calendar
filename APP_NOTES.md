@@ -17,7 +17,7 @@ What is specific to this app. The rules that all our forks share are in
 | `src/dates.js` | Days, time zones, repeats, and what the form changes. No page or storage. |
 | `src/storage.js` | The events of the connected storage, and moving the JSON events. |
 | `src/native.js` | How an event goes into the own format of a storage and comes back. |
-| `vendor/data-modules-d22c824.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit d22c824 of its branch `claude/native-offline` ([PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
+| `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 of its branch `claude/native-offline` ([PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
 | `atomic/calendar-<version>.js` | The version for an Atomic drive: one module that exports `view()`, with no build step. `src/dates.js` uses its date functions. |
 
 ## Storage
@@ -32,7 +32,8 @@ What is specific to this app. The rules that all our forks share are in
   end from another could be a time that nobody chose. When two devices change the
   same field, both versions stay and the second gets a new uid.
 - `IDENTITY` has every field that a person can see, not only the uid. The session
-  uses it to find an event of which the answer got lost, and drops what differs.
+  uses it to find an event of which the answer got lost. Only the uid would not
+  do, because an event in Atomic has none.
 - Atomic's `event-v1` has no field for the uid, for a time zone outside a series,
   or for a changed day of a series. So a single event is saved with the offset of
   its time zone, which keeps the moment. An event without a known zone and a

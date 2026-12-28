@@ -19,10 +19,9 @@ const FOLDER = '/calendar/events/'
 
 /**
  * `nativeSession` is the one of the data modules. `onChange()` is called when the
- * page has to be drawn again, `onConflict(title)` when an event became two, and
- * `onRefused(reason)` when an event could not be deleted and is there again.
+ * page has to be drawn again, and `onConflict(title)` when an event became two.
  */
-export function openEvents(remoteStorage, { nativeSession, onChange, onConflict = () => {}, onRefused = () => {}, ...options }) {
+export function openEvents(remoteStorage, { nativeSession, onChange, onConflict = () => {}, ...options }) {
   const json = remoteStorage.scope(FOLDER)
   const calendar = remoteStorage.calendar
   const skipped = new Set()
@@ -70,18 +69,7 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
         onUnreadable(address, error) { skipped.add(address); connection.onUnreadable(address, error) }
       })
       const all = records(native, connection.backend)
-      return {
-        ...all,
-        getAll() { skipped.clear(); return all.getAll() },
-        async delete(id) {
-          try { await all.delete(id) } catch (error) {
-            // The session would hide the event for good. Without this error it forgets
-            // the event, and finds it again when it reads what the storage has.
-            if (!/contains other data/.test(error.message)) throw error
-            onRefused(error.message)
-          }
-        }
-      }
+      return { ...all, getAll() { skipped.clear(); return all.getAll() } }
     },
     asCopy(record) { onConflict(record.title); return asCopy(record) },
     onChange: changed,
@@ -95,7 +83,7 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
     const items = await session.current?.list() || []
     shown = items.length
     return items.map(({ id, nativeId, record, unsent, error }) =>
-      ({ id, source: 'native', event: eventOf(record, nativeId || id), unsent, error }))
+      ({ id, source: 'native', event: eventOf(record, nativeId || id), unsent, error, saved: Boolean(nativeId) }))
   }
 
   function native() {
@@ -162,6 +150,8 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
       if (source === 'native') await native().delete(id)
       else await calendar.delete(id)
     },
+    /** Back to the event as the storage has it, after that refused a change. */
+    undo: ({ id }) => native().revert(id),
     /**
      * Moves the JSON events to the own format of the storage. An original is only
      * deleted after its new version was read back complete. Gives how many moved,

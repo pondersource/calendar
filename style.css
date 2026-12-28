@@ -46,6 +46,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--accent); box-sh
 .ev-body, .ev-body:hover { flex: 1; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; font-weight: inherit; text-align: left; overflow-wrap: anywhere; filter: none; display: flex; flex-direction: column; min-width: 0; cursor: pointer; }
 .ev-title { font-weight: 600; } .ev-loc { color: var(--muted); font-size: .82rem; }
 .ev-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; padding: 0 6px; }
+.ev-undo { flex: none; font-size: .78rem; padding: 6px 10px; }
 .ev-x:hover { color: var(--danger); }
 
 .ev-overlay { position: fixed; inset: 0; background: rgba(20,25,55,.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 50; }

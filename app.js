@@ -122,8 +122,11 @@ function paint() {
     el.className = 'event'
     el.innerHTML = `<span class="ev-time">${esc(timeText(place))}</span>
       <button class="ev-body"><span class="ev-title">${esc(e.title || '(untitled)')}</span>${detailsOf(entry).map((text) => `<span class="ev-loc">${esc(text)}</span>`).join('')}</button>
+      ${canUndo(item) ? '<button class="ev-undo ghost">Undo this change</button>' : ''}
       ${replacesDay(item) ? '' : '<button class="ev-x ghost" title="Delete" aria-label="Delete">×</button>'}`
     el.querySelector('.ev-body').onclick = () => editEvent(item, place)
+    const undo = el.querySelector('.ev-undo')
+    if (undo) undo.onclick = () => STORE.undo(item).then(refresh).catch((err) => toast(message(err)))
     const x = el.querySelector('.ev-x')
     if (x) x.onclick = () => removeEvent(item)
     ag.appendChild(el)
@@ -153,13 +156,14 @@ const STORAGES = { solid: 'your Solid Pod', lws: 'your Linked Web Storage', next
 const storageName = () => STORAGES[STORE.status.backend]
 const count = (number, one, more) => `${number} ${number === 1 ? one : more}`
 
+/** Of an event that the storage has. One that it never took can only be changed or deleted. */
+const canUndo = ({ error, unsent, saved }) => error && unsent && saved
+
 /** Only when it stays away from the storage longer than the moment that saving takes. */
 function savedText({ unsent, error }) {
   const { connected, error: offline } = STORE.status
-  if (!unsent) return ''
-  // Without a connection every change has an error, which says nothing about this one.
-  if (!connected || offline) return `Only on this device, not in ${storageName()} yet`
-  return error && `This change could not be saved in ${storageName()}: ${error}`
+  if (error) return `This ${unsent ? 'change could not be saved' : 'event could not be deleted'} in ${storageName()}: ${error}`
+  return unsent && (!connected || offline) ? `Only on this device, not in ${storageName()} yet` : ''
 }
 
 function statusText() {
@@ -301,8 +305,7 @@ remoteStorage.on('ready', () => {
   STORE = openEvents(remoteStorage, {
     nativeSession: window.PonderSourceModules.nativeSession,
     onChange: () => refresh().catch((err) => toast(message(err))),
-    onConflict: (title) => toast(`“${title || '(untitled)'}” was changed here and on another device. Your calendar now has both versions.`),
-    onRefused: (reason) => toast(`The event is back: ${reason}`)
+    onConflict: (title) => toast(`“${title || '(untitled)'}” was changed here and on another device. Your calendar now has both versions.`)
   })
   refresh()
   setTimeout(() => { LATE = true; refresh() }, 5000)

@@ -5,7 +5,7 @@ import test from 'node:test'
 import { openEvents } from '../src/storage.js'
 
 const RemoteStorage = createRequire(import.meta.url)('remotestoragejs')
-const { Calendar, nativeSession } = new Function(readFileSync(new URL('../vendor/data-modules-d22c824.js', import.meta.url), 'utf8') +
+const { Calendar, nativeSession } = new Function(readFileSync(new URL('../vendor/data-modules-7885378.js', import.meta.url), 'utf8') +
   ';return PonderSourceModules')()
 
 const root = 'https://pod.example/', webId = root + 'profile/card#me'
@@ -85,7 +85,7 @@ async function start({ backend = 'solid', device = newDevice() } = {}) {
   remoteStorage.access.claim('calendar', 'rw')
   remoteStorage.caching.enable('/calendar/events/')
   await new Promise(resolve => remoteStorage.on('ready', resolve))
-  const handlers = {}, conflicts = [], refused = []
+  const handlers = {}, conflicts = []
   let pod
   const client = {
     scope: path => remoteStorage.scope(path), calendar: remoteStorage.calendar, backend, connected: false,
@@ -95,11 +95,11 @@ async function start({ backend = 'solid', device = newDevice() } = {}) {
     atomic: { getNativeConnection: async () => ({ backend: 'atomic', parent: 'did:ad:app', store: pod }) }
   }
   const store = openEvents(client, {
-    nativeSession, onChange() {}, onConflict: title => conflicts.push(title), onRefused: reason => refused.push(reason), keepFor: keepFor(device.accounts), storage: device.storage
+    nativeSession, onChange() {}, onConflict: title => conflicts.push(title), keepFor: keepFor(device.accounts), storage: device.storage
   })
   const emit = name => Promise.all((handlers[name] || []).map(handler => handler()))
   return {
-    store, remoteStorage, conflicts, refused,
+    store, remoteStorage, conflicts,
     async connect(to) { pod = to; client.connected = true; await emit('connected') },
     async disconnect() { client.connected = false; await emit('disconnected') }
   }
@@ -209,6 +209,20 @@ test('says what was not saved when someone disconnects, and saves it the next ti
   assert.equal(pod.events.length, 1)
 })
 
+test('counts a deletion that was not sent', async () => {
+  const { store, connect, disconnect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  await store.create(meeting)
+  await store.sync()
+  pod.offline = true
+  await store.remove((await store.list())[0])
+  await store.sync()
+  assert.equal(store.status.unsent, 1)
+  await disconnect()
+  assert.equal(store.status.left, 1)
+})
+
 test('both versions stay when two devices change the time, and the second one is an event of its own', async () => {
   const pod = fakePod()
   const one = await start(), two = await start()
@@ -237,14 +251,32 @@ test('both versions stay when two devices change the time, and the second one is
 })
 
 test('an event that can not be deleted comes back', async () => {
-  const { store, connect, refused } = await start()
+  const { store, connect } = await start()
   const pod = fakePod({ [root + 'agenda/a.ttl']: `<#e> a <${ICAL}Vevent> ; <${ICAL}summary> "A" ; <${ICAL}dtstart> "2026-12-28" . <#other> <${ICAL}summary> "B" .` })
   await connect(pod)
   await store.remove((await store.list())[0])
   assert.deepEqual(await titles(store), [])
   await store.sync()
   assert.deepEqual(await titles(store), [['native', 'A']])
-  assert.match(refused[0], /other data/)
+  assert.match((await store.list())[0].error, /other data/)
+})
+
+test('a refused change says why, and can be undone', async () => {
+  const { store, connect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  await store.create(meeting)
+  await store.sync()
+  const fetch = pod.fetch
+  pod.fetch = async (url, options = {}) => options.method === 'PUT' ? new Response(null, { status: 403 }) : fetch(url, options)
+  await store.update((await store.list())[0], { title: 'Refused' })
+  await store.sync()
+  const [item] = await store.list()
+  assert.equal(item.event.title, 'Refused')
+  assert.ok(item.error && item.unsent && item.saved)
+  await store.undo(item)
+  const [after] = await store.list()
+  assert.deepEqual([after.event.title, after.unsent, after.error], ['Meeting', false, undefined])
 })
 
 test('a login that ended does not look like an empty calendar', async () => {
