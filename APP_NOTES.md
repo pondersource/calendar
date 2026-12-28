@@ -17,7 +17,7 @@ What is specific to this app. The rules that all our forks share are in
 | `src/dates.js` | Days, time zones, repeats, and what the form changes. No page or storage. |
 | `src/storage.js` | The events of the connected storage, and moving the JSON events. |
 | `src/native.js` | How an event goes into the own format of a storage and comes back. |
-| `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 of its branch `claude/native-offline` ([PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
+| `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 (merged in [PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
 | `atomic/calendar-<version>.js` | The version for an Atomic drive: one module that exports `view()`, with no build step. `src/dates.js` uses its date functions. |
 
 ## Storage
@@ -73,3 +73,8 @@ Use Node.js 22 and `npm ci`.
 
 - `npm test` runs the unit tests in two time zones
 - `npm run build`
+- `npm --prefix acceptance test` for the browser tests, after
+  `npm ci --prefix acceptance` and
+  `npx --prefix acceptance playwright install chromium`. Most of them replace
+  rs.js with [acceptance/rs-stub](acceptance/rs-stub/README.md);
+  `remotestorage.spec.cjs` uses the real one with a local storage server.
