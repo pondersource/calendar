@@ -17,6 +17,7 @@ What is specific to this app. The rules that all our forks share are in
 | `src/dates.js` | Days, time zones, repeats, and what the form changes. No page or storage. |
 | `src/storage.js` | The events of the connected storage, and moving the JSON events. |
 | `src/native.js` | How an event goes into the own format of a storage and comes back. |
+| `src/replaced.js` | Remembers an edit that rs.js replaced with one from another device (a `conflict` event), and the notice that offers it back. Contacts has the same file. |
 | `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 (merged in [PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
 | `atomic/calendar-<version>.js` | The version for an Atomic drive: one module that exports `view()`, with no build step. `src/dates.js` uses its date functions. |
 

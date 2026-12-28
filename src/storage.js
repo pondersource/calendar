@@ -9,6 +9,8 @@
 // The JSON events of before are shown next to the others, and a change goes back
 // to where the event came from. moveAll() moves them to the own format.
 import { asCopy, eventOf, IDENTITY, KEEP_BOTH, newRecord, recordOf, records } from './native.js'
+import { placeOf } from './dates.js'
+import { replacedEdits } from './replaced.js'
 
 /** For the fields of a record that a storage could not keep. */
 const WORDS = {
@@ -16,6 +18,14 @@ const WORDS = {
   sources: 'what another calendar stored with it'
 }
 const FOLDER = '/calendar/events/'
+
+/** What the page shows of an event, for the notice of an edit that was replaced. */
+function visible(event) {
+  const { first, start, last, lastDay, end } = placeOf(event)
+  const when = start ? `${first} ${start} – ${lastDay === first ? '' : lastDay + ' '}${end}`
+    : last === first ? first : `${first} – ${last}`
+  return { Title: event.title, When: when, Location: event.location, Notes: event.description }
+}
 
 /**
  * `nativeSession` is the one of the data modules. `onChange()` is called when the
@@ -29,6 +39,12 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
   let left = 0 // Changes that had not been sent when someone disconnected
   let shown = 0
   let timer
+  const replaced = replacedEdits(json, {
+    type: 'event', folder: '',
+    fields(value) {
+      try { return visible(calendar.fromJSON(value)) } catch { return { Event: 'can’t be read' } }
+    }
+  })
   const fileOf = id => encodeURIComponent(id) + '.json'
   // The module's own create() first asks the server whether the new random id
   // exists, which fails offline, and its update() can't remove a field.
@@ -59,7 +75,7 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
   }
 
   // Before the session gets to hear it, because it then forgets what it has.
-  remoteStorage.on('disconnected', () => { left = state.unsent; skipped.clear() })
+  remoteStorage.on('disconnected', () => { left = state.unsent; skipped.clear(); replaced.clear() })
   remoteStorage.on('connected', () => { left = 0 })
   const session = nativeSession(remoteStorage, {
     name: 'calendar', identity: IDENTITY, keepBoth: KEEP_BOTH,
@@ -121,6 +137,8 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
     get status() {
       return { ...state, backend: session.backend, loading: state.syncing && !shown, skipped: skipped.size, left }
     },
+    /** Edits of JSON events that another device replaced. Of the others both versions are kept. */
+    replaced,
     ready: session.ready,
     sync: session.sync,
     close: session.close,

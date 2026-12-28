@@ -4,6 +4,7 @@ import RemoteStorage from 'remotestoragejs'
 import Widget from 'remotestorage-widget'
 import { addDays, changesTo, dayOf, newEvent, placeOf, placesOf, repeats, unknownZone } from './src/dates.js'
 import { openEvents } from './src/storage.js'
+import { replacedNotices } from './src/replaced.js'
 
 // The build of our Pages workflow has Atomic's SDK next to the app.
 RemoteStorage.Atomic.loadSDK = () => import(new URL('atomic-sdk/index.mjs', document.baseURI).href)
@@ -23,6 +24,9 @@ remoteStorage.setApiKeys({
 new Widget(remoteStorage, { solidProviders: { allowAnyProvider: true } }).attach('storage')
 
 const appEl = document.getElementById('app')
+const noticesEl = document.createElement('div')
+noticesEl.setAttribute('role', 'alert')
+appEl.before(noticesEl)
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const pad2 = (n) => String(n).padStart(2, '0')
@@ -46,6 +50,20 @@ let LATE = false // A connection that isn't there by now needs attention.
 async function refresh() {
   EVENTS = await STORE.list()
   paint()
+  paintNotices()
+}
+
+/** Tells which edits were replaced by those of another device, and offers them back. */
+function paintNotices() {
+  const { replaced } = STORE
+  noticesEl.replaceChildren(...replacedNotices(replaced.list(), {
+    nameOf: (event) => event.title || '(untitled)',
+    async restore(path) {
+      try { await replaced.restore(path) } catch (err) { toast(message(err)) }
+      await refresh()
+    },
+    forget(path) { replaced.forget(path); paintNotices() }
+  }))
 }
 
 /** The events that replace one day of a repeating event have its uid. */
