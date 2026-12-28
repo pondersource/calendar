@@ -13,7 +13,7 @@ globalThis.localStorage = {
 }
 
 const RemoteStorage = createRequire(import.meta.url)('remotestoragejs')
-const { Calendar } = new Function(readFileSync(new URL('../vendor/data-modules-4e1a78a.js', import.meta.url), 'utf8') +
+const { Calendar, nativeSession } = new Function(readFileSync(new URL('../vendor/data-modules-7885378.js', import.meta.url), 'utf8') +
   ';return PonderSourceModules')()
 
 const root = 'https://pod.example/', webId = root + 'profile/card#me'
@@ -21,51 +21,105 @@ const ICAL = 'http://www.w3.org/2002/12/cal/ical#', solid = 'http://www.w3.org/n
 
 /** The documents of a Pod with a private type index, behind the fetch of a session. */
 function fakePod(documents = {}) {
+  let version = 0
+  const etags = {}
   const pod = {
-    status: 200,
+    status: 200, offline: false,
     documents: {
       [root + 'profile/card']: `<#me> <${solid}privateTypeIndex> </private.ttl> .`,
       [root + 'private.ttl']: `<> a <${solid}TypeIndex> . <#r> <${solid}forClass> <${ICAL}Vevent> ; <${solid}instanceContainer> </agenda/> .`,
       ...documents
     },
+    get events() { return Object.keys(pod.documents).filter(name => name.startsWith(root + 'agenda/')) },
     async fetch(url, { method = 'GET', body } = {}) {
+      if (pod.offline) throw new TypeError('Failed to fetch')
       if (pod.status !== 200) return new Response(null, { status: pod.status })
-      if (method === 'PUT') { pod.documents[url] = body; return new Response(null, { status: 201 }) }
+      if (method === 'PUT') { pod.documents[url] = body; etags[url] = ++version; return new Response(null, { status: 201 }) }
       if (method === 'DELETE') { delete pod.documents[url]; return new Response(null, { status: 205 }) }
       const text = url.endsWith('/')
         ? Object.keys(pod.documents).filter(name => name.startsWith(url)).map(name => `<${url}> <http://www.w3.org/ns/ldp#contains> <${name}> .`).join('\n')
         : pod.documents[url]
-      return text === undefined ? new Response(null, { status: 404 }) : new Response(text, { headers: { ETag: `"${text.length}"` } })
+      return text === undefined ? new Response(null, { status: 404 }) : new Response(text, { headers: { ETag: `"${etags[url] || 0}"` } })
     }
   }
   return pod
 }
 
-/** A real remoteStorage.js that keeps its data in memory. `connect` plays the login of a Pod. */
-async function start() {
+/** Just enough of the store that rs.js gives for Atomic. */
+function fakeAtomic() {
+  const core = 'https://atomicdata.dev/properties/', rows = new Map()
+  const resource = (subject, values) => ({
+    subject, get: name => values[name], async set(name, value) { values[name] = value }, async remove(name) { delete values[name] },
+    async save() { rows.set(subject, this) }, async destroy() { rows.delete(subject) }
+  })
+  return {
+    rows,
+    query: async ({ property, value, page }) => page ? []
+      : [...rows.values()].filter(row => [row.get(property)].flat().includes(value)).map(row => row.subject),
+    async getResource(subject) {
+      if (!rows.has(subject)) throw Object.assign(new Error('not found'), { type: 'NotFound' })
+      return rows.get(subject)
+    },
+    newResource: async ({ parent, isA, propVals }) =>
+      resource('did:ad:' + crypto.randomUUID(), { [core + 'parent']: parent, [core + 'isA']: isA, ...propVals })
+  }
+}
+
+/** What a browser keeps in IndexedDB. Pages of the same `device` share it. */
+const newDevice = () => ({ accounts: {}, storage: fakeLocalStorage() })
+function fakeLocalStorage() {
+  const items = {}
+  return { getItem: name => items[name] ?? null, setItem(name, value) { items[name] = value }, removeItem(name) { delete items[name] } }
+}
+function keepFor(accounts) {
+  return account => {
+    const entries = accounts[account] ||= new Map()
+    return {
+      all: async () => structuredClone([...entries.values()]),
+      get: async id => structuredClone(entries.get(id)),
+      async change(id, update) {
+        const next = update(structuredClone(entries.get(id)))
+        if (next) entries.set(id, structuredClone(next))
+        else entries.delete(id)
+        return structuredClone(next)
+      }
+    }
+  }
+}
+
+/** A real remoteStorage.js that keeps its data in memory. `connect` plays the login. */
+async function start({ backend = 'solid', device = newDevice() } = {}) {
   kept.clear()
   const remoteStorage = new RemoteStorage({ modules: [Calendar] })
   remoteStorage.access.claim('calendar', 'rw')
   remoteStorage.caching.enable('/calendar/events/')
   await new Promise(resolve => remoteStorage.on('ready', resolve))
-  const handlers = {}
-  let changed = () => {}
-  const store = openEvents({
-    scope: path => remoteStorage.scope(path), calendar: remoteStorage.calendar, backend: 'solid', connected: false,
-    on: (name, handler) => { handlers[name] = handler },
-    solid: { getPodURL: () => root, getSession: () => ({ fetch: (...request) => pod.fetch(...request), info: { webId } }) }
-  }, () => changed())
+  const handlers = {}, conflicts = []
   let pod
-  const settled = async () => { while (store.status.loading) await new Promise(resolve => { changed = resolve }) }
+  const client = {
+    scope: path => remoteStorage.scope(path), calendar: remoteStorage.calendar, backend, connected: false,
+    on(name, handler) { (handlers[name] ||= []).push(handler) },
+    removeEventListener() {},
+    solid: { getPodURL: () => root, getSession: () => ({ fetch: (...request) => pod.fetch(...request), info: { webId, isLoggedIn: true } }) },
+    atomic: { getNativeConnection: async () => ({ backend: 'atomic', parent: 'did:ad:app', store: pod }) }
+  }
+  const store = openEvents(client, {
+    nativeSession, onChange() {}, onConflict: title => conflicts.push(title), keepFor: keepFor(device.accounts), storage: device.storage
+  })
+  const emit = name => Promise.all((handlers[name] || []).map(handler => handler()))
   return {
-    store, settled, remoteStorage,
-    connect: async to => { pod = to; handlers.connected(); await settled() },
-    disconnect: () => handlers.disconnected()
+    store, remoteStorage, conflicts,
+    async connect(to) { pod = to; client.connected = true; await emit('connected') },
+    async disconnect() { client.connected = false; await emit('disconnected') }
   }
 }
 
 const event = { uid: 'x', title: 'Trip', location: 'Home', start: { value: '2026-12-28' } }
+const meeting = { uid: 'm', title: 'Meeting', start: { value: '2026-12-28T09:00:00', timezone: 'Europe/Amsterdam' }, end: { value: '2026-12-28T10:00:00', timezone: 'Europe/Amsterdam' } }
+/** A time that belongs to no time zone. */
+const floating = { uid: 'f', title: 'Floating', start: { value: '2026-12-28T09:00:00' } }
 const titles = async store => (await store.list()).map(item => [item.source, item.event.title])
+const native = async store => (await store.list()).filter(item => item.source === 'native')
 
 test('keeps events in this browser, and removes an emptied field', async () => {
   const { store } = await start()
@@ -75,6 +129,7 @@ test('keeps events in this browser, and removes an emptied field', async () => {
   assert.equal(item.event.title, 'Walk')
   assert.equal(item.event.theirs, 'kept')
   assert.ok(!('location' in item.event))
+  assert.equal(store.status.backend, undefined)
   await store.remove(item)
   assert.deepEqual(await store.list(), [])
 })
@@ -92,36 +147,222 @@ test('shows the events of a Pod next to those of before, and writes each back wh
   const theirs = root + 'agenda/other.ttl'
   const pod = fakePod({ [theirs]: `<#e> a <${ICAL}Vevent> ; <${ICAL}uid> "o" ; <${ICAL}summary> "Theirs" ; <${ICAL}dtstart> "2026-12-28T09:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> ; <${ICAL}organizer> <https://them.example/#me> .` })
   await connect(pod)
-  assert.deepEqual(await titles(store), [['json', 'Before'], ['pod', 'Theirs']])
+  assert.deepEqual(await titles(store), [['json', 'Before'], ['native', 'Theirs']])
 
   const [before, other] = await store.list()
   await store.update(before, { title: 'Before, changed' })
   await store.update(other, { title: 'Theirs, changed' })
+  await store.create({ ...event, title: 'New' })
+  await store.sync()
   assert.match(pod.documents[theirs], /Theirs, changed/)
   assert.match(pod.documents[theirs], /organizer/)
-
-  await store.create({ ...event, title: 'New' })
-  const made = Object.keys(pod.documents).filter(name => name.startsWith(root + 'agenda/') && name !== theirs)
+  const made = pod.events.filter(name => name !== theirs)
   assert.equal(made.length, 1, 'a new event goes to the folder in the private type index')
-  assert.deepEqual(await titles(store), [['json', 'Before, changed'], ['pod', 'Theirs, changed'], ['pod', 'New']])
+  assert.deepEqual(await titles(store), [['json', 'Before, changed'], ['native', 'Theirs, changed'], ['native', 'New']])
 
   await store.remove((await store.list())[2])
+  await store.sync()
   assert.equal(pod.documents[made[0]], undefined)
-  disconnect()
+  await disconnect()
   assert.deepEqual(await titles(store), [['json', 'Before, changed']])
 })
 
+test('an event that was read back does not look changed', async () => {
+  const { store, connect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  await store.create(meeting)
+  await store.sync()
+  const document = pod.documents[pod.events[0]]
+  await store.sync()
+  const [item] = await store.list()
+  assert.ok(!item.unsent && !item.error)
+  assert.deepEqual(item.event, meeting)
+  assert.equal(pod.documents[pod.events[0]], document)
+})
+
+test('works without a connection, also after opening the page again', async () => {
+  const device = newDevice(), pod = fakePod()
+  const first = await start({ device })
+  await first.connect(pod)
+  pod.offline = true
+  await first.store.create(meeting)
+  await first.store.sync()
+  assert.equal(first.store.status.unsent, 1)
+  assert.match(first.store.status.error, /fetch/)
+  first.store.close()
+
+  const second = await start({ device })
+  assert.deepEqual(await titles(second.store), [['native', 'Meeting']])
+  await second.store.update((await second.store.list())[0], { title: 'Meeting, moved' })
+  pod.offline = false
+  await second.connect(pod)
+  assert.equal(second.store.status.unsent, 0)
+  assert.equal(pod.events.length, 1)
+  assert.match(pod.documents[pod.events[0]], /Meeting, moved/)
+})
+
+test('says what was not saved when someone disconnects, and saves it the next time', async () => {
+  const { store, connect, disconnect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  pod.offline = true
+  await store.create(meeting)
+  await store.sync()
+  await disconnect()
+  assert.equal(store.status.left, 1)
+  assert.deepEqual(await titles(store), [])
+  pod.offline = false
+  await connect(pod)
+  assert.equal(store.status.left, 0)
+  assert.equal(pod.events.length, 1)
+})
+
+test('counts a deletion that was not sent', async () => {
+  const { store, connect, disconnect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  await store.create(meeting)
+  await store.sync()
+  pod.offline = true
+  await store.remove((await store.list())[0])
+  await store.sync()
+  assert.equal(store.status.unsent, 1)
+  await disconnect()
+  assert.equal(store.status.left, 1)
+})
+
+test('both versions stay when two devices change the time, and the second one is an event of its own', async () => {
+  const pod = fakePod()
+  const one = await start(), two = await start()
+  await one.connect(pod)
+  await one.store.create(meeting)
+  await one.store.sync()
+  await two.connect(pod)
+  // Only the start here, and only the end there: together that would be another time.
+  await one.store.update((await one.store.list())[0], { start: { value: '2026-12-28T09:30:00', timezone: 'Europe/Amsterdam' } })
+  await two.store.update((await two.store.list())[0], { end: { value: '2026-12-28T09:15:00', timezone: 'Europe/Amsterdam' } })
+  await one.store.sync()
+  await two.store.sync()
+  assert.deepEqual(two.conflicts, ['Meeting'])
+  const items = await native(two.store)
+  assert.deepEqual(items.map(item => [item.event.start.value.slice(11, 16), item.event.end.value.slice(11, 16)]).sort(), [['09:00', '09:15'], ['09:30', '10:00']])
+  assert.equal(new Set(items.map(item => item.event.uid)).size, 2)
+  // Different fields go together.
+  await one.store.sync()
+  const same = store => native(store).then(list => list.find(item => item.event.uid === 'm'))
+  await one.store.update(await same(one.store), { title: 'Talk' })
+  await two.store.update(await same(two.store), { location: 'Hall' })
+  await one.store.sync()
+  await two.store.sync()
+  const merged = (await same(two.store)).event
+  assert.deepEqual([merged.title, merged.location], ['Talk', 'Hall'])
+})
+
+test('an event that can not be deleted comes back', async () => {
+  const { store, connect } = await start()
+  const pod = fakePod({ [root + 'agenda/a.ttl']: `<#e> a <${ICAL}Vevent> ; <${ICAL}summary> "A" ; <${ICAL}dtstart> "2026-12-28" . <#other> <${ICAL}summary> "B" .` })
+  await connect(pod)
+  await store.remove((await store.list())[0])
+  assert.deepEqual(await titles(store), [])
+  await store.sync()
+  assert.deepEqual(await titles(store), [['native', 'A']])
+  assert.match((await store.list())[0].error, /other data/)
+})
+
+test('a refused change says why, and can be undone', async () => {
+  const { store, connect } = await start()
+  const pod = fakePod()
+  await connect(pod)
+  await store.create(meeting)
+  await store.sync()
+  const fetch = pod.fetch
+  pod.fetch = async (url, options = {}) => options.method === 'PUT' ? new Response(null, { status: 403 }) : fetch(url, options)
+  await store.update((await store.list())[0], { title: 'Refused' })
+  await store.sync()
+  const [item] = await store.list()
+  assert.equal(item.event.title, 'Refused')
+  assert.ok(item.error && item.unsent && item.saved)
+  await store.undo(item)
+  const [after] = await store.list()
+  assert.deepEqual([after.event.title, after.unsent, after.error], ['Meeting', false, undefined])
+})
+
 test('a login that ended does not look like an empty calendar', async () => {
-  const { store, connect, settled } = await start()
+  const { store, connect } = await start()
   const pod = fakePod({ [root + 'agenda/a.ttl']: `<#e> a <${ICAL}Vevent> ; <${ICAL}summary> "A" ; <${ICAL}dtstart> "2026-12-28" .`, [root + 'agenda/b.ttl']: 'broken' })
   await connect(pod)
-  assert.deepEqual(await titles(store), [['pod', 'A']])
+  assert.deepEqual(await titles(store), [['native', 'A']])
   assert.equal(store.status.skipped, 1)
   pod.status = 401
-  store.refresh()
-  await settled()
+  await store.sync()
   assert.match(store.status.error, /login has ended/)
-  assert.deepEqual(await titles(store), [['pod', 'A']])
+  assert.deepEqual(await titles(store), [['native', 'A']])
+})
+
+test('moves the events of before, and keeps what the storage can not hold', async () => {
+  const { store, connect } = await start()
+  await store.create(meeting)
+  await store.create({ ...event, uid: 'odd', title: 'Odd', theirs: 'a field of another app' })
+  await store.create({ ...event, uid: 's', title: 'Series', recurrence: { rules: ['FREQ=DAILY;COUNT=3'] } })
+  await store.create({ ...event, uid: 's', title: 'Changed day', recurrenceId: { value: '2026-12-29' }, start: { value: '2026-12-30' } })
+  const pod = fakePod()
+  await connect(pod)
+  const { moved, stayed } = await store.moveAll()
+  assert.equal(moved, 3)
+  assert.deepEqual(stayed.map(({ title }) => title), ['Odd'])
+  assert.match(stayed[0].reason, /can’t keep “theirs”/)
+  assert.deepEqual((await titles(store)).sort(), [['json', 'Odd'], ['native', 'Changed day'], ['native', 'Meeting'], ['native', 'Series']])
+  assert.equal(pod.events.length, 3)
+})
+
+test('moves nothing without a connection', async () => {
+  const { store, connect } = await start()
+  await store.create(meeting)
+  const pod = fakePod()
+  await connect(pod)
+  pod.offline = true
+  const { moved, stayed } = await store.moveAll()
+  assert.deepEqual([moved, stayed.length], [0, 1])
+  assert.deepEqual(await titles(store), [['json', 'Meeting']])
+})
+
+test('Atomic keeps the moment of an event, and the time zone of a series', async () => {
+  const { store, connect } = await start({ backend: 'atomic' })
+  const atomic = fakeAtomic()
+  await connect(atomic)
+  await store.create(meeting)
+  await store.sync()
+  let [item] = await store.list()
+  assert.ok(!item.unsent && !item.error)
+  assert.equal(item.event.start.value, '2026-12-28T09:00:00+01:00')
+  assert.ok(item.event.uid)
+  await store.update(item, { title: 'Talk', start: { value: '2026-12-28T08:00:00', timezone: 'Europe/Amsterdam' } })
+  await store.sync();
+  [item] = await store.list()
+  assert.deepEqual([item.event.title, item.event.start.value, item.unsent], ['Talk', '2026-12-28T08:00:00+01:00', false])
+  // A time that belongs to no zone would become that of whoever saves it.
+  await assert.rejects(store.create({ ...meeting, start: { value: '2026-12-28T09:00:00' } }), /no time zone/)
+  await assert.rejects(store.create({ ...event, recurrenceId: { value: '2026-12-28' } }), /changed day/)
+})
+
+test('moves to Atomic only what keeps its time, and a series with its changed days or not at all', async () => {
+  const { store, connect } = await start({ backend: 'atomic' })
+  const rules = ['FREQ=DAILY;COUNT=3']
+  await store.create(meeting)
+  await store.create(floating)
+  await store.create({ ...meeting, uid: 'r', title: 'Repeats', recurrence: { rules } })
+  await store.create({ ...event, uid: 's', title: 'Series', recurrence: { rules } })
+  await store.create({ ...event, uid: 's', title: 'Changed day', recurrenceId: { value: '2026-12-29' }, start: { value: '2026-12-30' } })
+  await store.create({ ...floating, uid: 'u', title: 'Floating series', recurrence: { rules } })
+  const atomic = fakeAtomic()
+  await connect(atomic)
+  const { moved, stayed } = await store.moveAll()
+  assert.equal(moved, 2)
+  assert.deepEqual(stayed.map(({ title }) => title).sort(), ['Changed day', 'Floating', 'Floating series', 'Series'])
+  await store.sync()
+  assert.deepEqual((await native(store)).map(item => item.event.title).sort(), ['Meeting', 'Repeats'])
+  assert.deepEqual((await native(store)).find(item => item.event.title === 'Repeats').event.start, meeting.start)
 })
 
 test('remembers an edit that another device replaced, and saves it again', async () => {

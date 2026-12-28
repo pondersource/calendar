@@ -1,5 +1,5 @@
-// calendar — events in the storage you connect (iCalendar on a Solid Pod), or in
-// this browser as long as you connect none. Month grid + agenda + add/edit/delete.
+// calendar — events in the storage you connect (in its own format on Solid, Linked
+// Web Storage, NextGraph and Atomic), or in this browser as long as you connect none. Month grid + agenda + add/edit/delete.
 import RemoteStorage from 'remotestoragejs'
 import Widget from 'remotestorage-widget'
 import { addDays, changesTo, dayOf, newEvent, placeOf, placesOf, repeats, unknownZone } from './src/dates.js'
@@ -45,6 +45,7 @@ function toast(msg) {
 
 let STORE = null
 let EVENTS = []
+let LATE = false // A connection that isn't there by now needs attention.
 
 async function refresh() {
   EVENTS = await STORE.list()
@@ -103,7 +104,7 @@ function paint() {
 
   // All-day events first, then by the time on this day.
   const timeOn = ({ place }) => place.start && place.first === SEL ? place.start : ''
-  const dayEvents = (selected || []).slice().sort((a, b) => timeOn(a).localeCompare(timeOn(b)))
+  const dayEvents = (selected || []).slice().sort((a, b) => timeOn(a).localeCompare(timeOn(b)) || (a.item.event.title || '').localeCompare(b.item.event.title || ''))
 
   appEl.innerHTML = `
     <div class="cal-head">
@@ -118,12 +119,16 @@ function paint() {
       <button class="add" data-k="add">+ Event</button>
     </div>
     <div class="agenda"></div>
-    <p class="note muted" role="status">${esc(statusText())}</p>`
+    <p class="note muted" role="status">${esc(statusText())}</p>
+    ${moveText() && `<p class="note move">${esc(moveText())} <button class="ghost" data-k="move"${MOVING ? ' disabled' : ''}>${MOVING ? 'Moving…' : `Move to ${esc(storageName())}`}</button></p>`}
+    ${STAYED.length && moveText() ? `<ul class="note muted stayed">${STAYED.map(({ title, reason }) => `<li>${esc(title || '(untitled)')}: ${esc(reason)}</li>`).join('')}</ul>` : ''}`
 
   appEl.querySelector('.prev').onclick = () => { VM--; if (VM < 0) { VM = 11; VY-- } paint() }
   appEl.querySelector('.next').onclick = () => { VM++; if (VM > 11) { VM = 0; VY++ } paint() }
   appEl.querySelectorAll('.cell[data-d]').forEach((c) => { c.onclick = () => { SEL = c.dataset.d; paint() } })
   appEl.querySelector('.add').onclick = () => editEvent(null)
+  const move = appEl.querySelector('[data-k="move"]')
+  if (move) move.onclick = moveEvents
 
   if (focused) appEl.querySelector(`[data-k="${focused}"]`)?.focus()
 
@@ -135,8 +140,11 @@ function paint() {
     el.className = 'event'
     el.innerHTML = `<span class="ev-time">${esc(timeText(place))}</span>
       <button class="ev-body"><span class="ev-title">${esc(e.title || '(untitled)')}</span>${detailsOf(entry).map((text) => `<span class="ev-loc">${esc(text)}</span>`).join('')}</button>
+      ${canUndo(item) ? '<button class="ev-undo ghost">Undo this change</button>' : ''}
       ${replacesDay(item) ? '' : '<button class="ev-x ghost" title="Delete" aria-label="Delete">×</button>'}`
     el.querySelector('.ev-body').onclick = () => editEvent(item, place)
+    const undo = el.querySelector('.ev-undo')
+    if (undo) undo.onclick = () => STORE.undo(item).then(refresh).catch((err) => toast(message(err)))
     const x = el.querySelector('.ev-x')
     if (x) x.onclick = () => removeEvent(item)
     ag.appendChild(el)
@@ -152,20 +160,66 @@ function timeText(place) {
   return place.last === SEL && place.lastDay === SEL ? `to ${place.end}` : 'all-day'
 }
 
-function detailsOf({ item: { event }, place, complete }) {
+function detailsOf({ item, place, complete }) {
+  const { event } = item
   const short = (ds) => localDay(ds).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
   const range = place.first !== place.last && (place.start
     ? `${short(place.first)} ${place.start} – ${short(place.lastDay)} ${place.end}` : `${short(place.first)} – ${short(place.last)}`)
   const repeat = repeats(event) && (complete ? '↻ Repeats' : '↻ Repeats, but this app can’t show all its days')
   const zone = unknownZone(event) && `Time zone “${unknownZone(event)}”, not converted to yours`
-  return [range, event.location, repeat, event.recurrenceId && '↻ Changed day of a repeating event', zone].filter(Boolean)
+  return [range, event.location, repeat, event.recurrenceId && '↻ Changed day of a repeating event', zone, savedText(item)].filter(Boolean)
+}
+
+const STORAGES = { solid: 'your Solid Pod', lws: 'your Linked Web Storage', nextgraph: 'NextGraph', atomic: 'Atomic' }
+const storageName = () => STORAGES[STORE.status.backend]
+const count = (number, one, more) => `${number} ${number === 1 ? one : more}`
+
+/** Of an event that the storage has. One that it never took can only be changed or deleted. */
+const canUndo = ({ error, unsent, saved }) => error && unsent && saved
+
+/** Only when it stays away from the storage longer than the moment that saving takes. */
+function savedText({ unsent, error }) {
+  const { connected, error: offline } = STORE.status
+  if (error) return `This ${unsent ? 'change could not be saved' : 'event could not be deleted'} in ${storageName()}: ${error}`
+  return unsent && (!connected || offline) ? `Only on this device, not in ${storageName()} yet` : ''
 }
 
 function statusText() {
-  const { loading, error, skipped } = STORE.status
-  if (error) return `The events in your Solid Pod could not be loaded: ${error}`
-  if (loading) return 'Loading events from your Solid Pod…'
-  return skipped ? `${skipped} ${skipped === 1 ? 'file' : 'files'} in your Solid Pod could not be read as events.` : ''
+  const { backend, connected, loading, error, skipped, unsent, left } = STORE.status
+  if (left) return `${count(left, 'change was', 'changes were')} not saved in your storage before it was disconnected. Connect the same storage in this browser to save ${left === 1 ? 'it' : 'them'}.`
+  if (!backend) return error ? `Your storage could not be opened: ${error}` : ''
+  const waiting = unsent && (!connected || error)
+    ? ` ${count(unsent, 'change is', 'changes are')} only on this device for now.` : ''
+  if (error) return `The events in ${storageName()} could not be updated: ${error.replace(/\.$/, '')}.${waiting}`
+  if (!connected && LATE) return `Not connected with ${storageName()} now.${waiting || ' These are the events of the last time.'}`
+  if (loading) return `Loading events from ${storageName()}…`
+  return skipped ? `${count(skipped, 'file', 'files')} in ${storageName()} could not be read as events.` : ''
+}
+
+// --- moving the events of before ---
+let MOVING = false
+let STAYED = [] // [{title, reason}] of the last time
+
+/** Tells about the JSON events, when the storage has a better place for them. */
+function moveText() {
+  const { backend, connected, error } = STORE.status
+  const old = EVENTS.filter((item) => item.source === 'json').length
+  if (!backend || !old || !MOVING && (!connected || error)) return ''
+  return `${count(old, 'event is', 'events are')} in a file format that only this app and related apps read.` +
+    (backend === 'atomic' ? ' Atomic keeps the time of an event, but not the name of its time zone.' : '')
+}
+
+async function moveEvents() {
+  MOVING = true
+  STAYED = []
+  paint()
+  try {
+    const { moved, stayed } = await STORE.moveAll()
+    STAYED = stayed
+    toast(`${count(moved, 'event', 'events')} moved.${stayed.length ? ` ${count(stayed.length, 'event stays', 'events stay')} where ${stayed.length === 1 ? 'it was' : 'they were'}.` : ''}`)
+  } catch (err) { toast(message(err)) }
+  MOVING = false
+  await refresh()
 }
 
 async function removeEvent(item) {
@@ -266,7 +320,11 @@ function editEvent(item, place) {
 remoteStorage.on('ready', () => {
   // It is ready again after a disconnect.
   if (STORE) return
-  STORE = openEvents(remoteStorage, () => refresh().catch((err) => toast(message(err))))
+  STORE = openEvents(remoteStorage, {
+    nativeSession: window.PonderSourceModules.nativeSession,
+    onChange: () => refresh().catch((err) => toast(message(err))),
+    onConflict: (title) => toast(`“${title || '(untitled)'}” was changed here and on another device. Your calendar now has both versions.`)
+  })
   refresh()
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) STORE.refresh() })
+  setTimeout(() => { LATE = true; refresh() }, 5000)
 })
