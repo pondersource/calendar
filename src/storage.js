@@ -152,8 +152,8 @@ export function openEvents(remoteStorage, { nativeSession, onChange, onConflict 
         if (!before) throw new Error('This event was deleted.')
         const event = { ...eventOf(before, id), ...changes }
         const after = 'start' in changes || 'end' in changes || event.recurrenceId
-          ? newRecord(event, session.backend) : recordOf(event, session.backend)
-        // `uid` is not a field of the form, and Atomic has none.
+          ? newRecord(event, session.backend) : recordOf(event)
+        // `uid` is not a field of the form, and an older row in Atomic has none.
         const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(name => name !== 'uid')
         return void await native().update(id, Object.fromEntries(names
           .filter(name => JSON.stringify(before[name]) !== JSON.stringify(after[name])).map(name => [name, after[name]])))

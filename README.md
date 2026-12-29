@@ -43,9 +43,9 @@ shows those events if a type index of the Pod points to the file.
   five minutes.
 - Changes that were not saved yet when you disconnect a storage stay in this
   browser. Connect the same storage again to see and save them.
-- Atomic keeps the moment of an event, but not the name of its time zone, except
-  for a repeating event. It can't keep a changed day of a repeating event, or an
-  event without a time zone.
+- Atomic can't keep a changed day of a repeating event, or an event without a time
+  zone. Of an event that ends when it starts it keeps the moment, but not the name
+  of its time zone.
 - After a reload, Linked Web Storage asks you to connect again.
 - Repeating events are shown on their days, with a label. Some unusual rules are
   not worked out; those events say so and show on the days that are known. The

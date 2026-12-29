@@ -13,7 +13,7 @@ globalThis.localStorage = {
 }
 
 const RemoteStorage = createRequire(import.meta.url)('remotestoragejs')
-const { Calendar, nativeSession } = new Function(readFileSync(new URL('../vendor/data-modules-7885378.js', import.meta.url), 'utf8') +
+const { Calendar, nativeSession } = new Function(readFileSync(new URL('../vendor/data-modules-85baf0b.js', import.meta.url), 'utf8') +
   ';return PonderSourceModules')()
 
 const root = 'https://pod.example/', webId = root + 'profile/card#me'
@@ -327,7 +327,7 @@ test('moves nothing without a connection', async () => {
   assert.deepEqual(await titles(store), [['json', 'Meeting']])
 })
 
-test('Atomic keeps the moment of an event, and the time zone of a series', async () => {
+test('Atomic keeps the uid of an event and the name of its time zone', async () => {
   const { store, connect } = await start({ backend: 'atomic' })
   const atomic = fakeAtomic()
   await connect(atomic)
@@ -335,15 +335,82 @@ test('Atomic keeps the moment of an event, and the time zone of a series', async
   await store.sync()
   let [item] = await store.list()
   assert.ok(!item.unsent && !item.error)
-  assert.equal(item.event.start.value, '2026-12-28T09:00:00+01:00')
-  assert.ok(item.event.uid)
+  assert.deepEqual(item.event, meeting)
   await store.update(item, { title: 'Talk', start: { value: '2026-12-28T08:00:00', timezone: 'Europe/Amsterdam' } })
   await store.sync();
   [item] = await store.list()
-  assert.deepEqual([item.event.title, item.event.start.value, item.unsent], ['Talk', '2026-12-28T08:00:00+01:00', false])
+  assert.deepEqual(item.event, { ...meeting, title: 'Talk', start: { value: '2026-12-28T08:00:00', timezone: 'Europe/Amsterdam' } })
+  assert.ok(!item.unsent && !item.error)
   // A time that belongs to no zone would become that of whoever saves it.
   await assert.rejects(store.create({ ...meeting, start: { value: '2026-12-28T09:00:00' } }), /no time zone/)
   await assert.rejects(store.create({ ...event, recurrenceId: { value: '2026-12-28' } }), /changed day/)
+})
+
+test('Atomic keeps the moment of an event for which it can not keep the time zones', async () => {
+  const amsterdam = value => ({ value, timezone: 'Europe/Amsterdam' })
+  const cases = {
+    'no length': [{ start: meeting.start, end: meeting.start }, '2026-12-28T09:00:00+01:00', '2026-12-28T09:00:00+01:00'],
+    'ends before it starts': [{ start: meeting.start, end: amsterdam('2026-12-28T08:00:00') }, '2026-12-28T09:00:00+01:00', '2026-12-28T08:00:00+01:00'],
+    'no length, in two zones': [{ start: meeting.start, end: { value: '2026-12-28T03:00:00', timezone: 'America/New_York' } }, '2026-12-28T09:00:00+01:00', '2026-12-28T03:00:00-05:00'],
+    'zone at the start only': [{ start: meeting.start, end: { value: '2026-12-28T09:00:00Z' } }, '2026-12-28T09:00:00+01:00', '2026-12-28T09:00:00Z'],
+    'zone at the end only': [{ start: { value: '2026-12-28T08:00:00Z' }, end: meeting.end }, '2026-12-28T08:00:00Z', '2026-12-28T10:00:00+01:00'],
+    'skipped by the clock change': [{ start: amsterdam('2026-03-29T02:30:00'), end: amsterdam('2026-03-29T04:00:00') }, '2026-03-29T03:30:00+02:00', '2026-03-29T04:00:00+02:00'],
+    'no end': [{ start: meeting.start }, meeting.start],
+    'two zones': [{ start: meeting.start, end: { value: '2026-12-28T05:00:00', timezone: 'America/New_York' } }, meeting.start, { value: '2026-12-28T05:00:00', timezone: 'America/New_York' }]
+  }
+  const { store, connect } = await start({ backend: 'atomic' })
+  for (const [title, [times]] of Object.entries(cases)) await store.create({ uid: title, title, ...times })
+  await connect(fakeAtomic())
+  // Moving reads each one back and compares it.
+  assert.deepEqual(await store.moveAll(), { moved: Object.keys(cases).length, stayed: [] })
+  for (const { event } of await store.list()) {
+    const [, from, to] = cases[event.uid]
+    const time = value => typeof value === 'string' ? { value } : value
+    assert.deepEqual([event.start, event.end], [time(from), time(to)], event.uid)
+  }
+})
+
+test('an event in Atomic that loses its length and gets it back', async () => {
+  const { store, connect } = await start({ backend: 'atomic' })
+  await connect(fakeAtomic())
+  await store.create(meeting)
+  await store.sync()
+  const change = async changes => {
+    await store.update((await store.list())[0], changes)
+    await store.sync()
+    const [{ event, unsent, error }] = await store.list()
+    assert.ok(!unsent && !error)
+    return event
+  }
+  const moment = { value: '2026-12-28T09:00:00+01:00' }
+  assert.deepEqual(await change({ end: meeting.start }), { ...meeting, start: moment, end: moment })
+  assert.deepEqual(await change({ end: { value: '2026-12-28T10:00:00+01:00' } }), { ...meeting, start: moment, end: { value: '2026-12-28T10:00:00+01:00' } })
+})
+
+test('a row in Atomic without a uid has its address as uid', async () => {
+  const ontology = 'https://ontola.github.io/atomic-plugins/ontology/', term = ontology + 'properties/atomic-calendar-'
+  const sourceId = 'https://atomicdata.dev/work/v1/source-id'
+  const atomic = fakeAtomic()
+  for (const name of ['Changed', 'Deleted']) {
+    await (await atomic.newResource({ parent: 'did:ad:table', isA: [ontology + 'classes/event-v1'], propVals: {
+      'https://atomicdata.dev/properties/name': name, [term + 'day']: '2026-12-28',
+      [term + 'start']: '2026-12-28T09:00:00+01:00', [term + 'end']: '2026-12-28T10:00:00+01:00' } })).save()
+  }
+  const [changed, deleted] = atomic.rows.keys()
+  const device = newDevice(), { store, connect } = await start({ backend: 'atomic', device })
+  await connect(atomic)
+  const event = { uid: changed, title: 'Changed', start: { value: '2026-12-28T09:00:00+01:00' }, end: { value: '2026-12-28T10:00:00+01:00' } }
+  assert.deepEqual((await store.list()).map(item => item.event), [event, { ...event, uid: deleted, title: 'Deleted' }])
+  // The copy on a device from before had no uid either, so a deletion that waits there is still sent.
+  const [entries] = Object.values(device.accounts)
+  assert.ok([...entries.values()].every(({ base }) => !('uid' in base)))
+  await store.remove((await store.list())[1])
+  await store.update((await store.list())[0], { title: 'New title', start: { value: '2026-12-28T08:00:00+01:00' } })
+  await store.sync()
+  assert.deepEqual((await store.list()).map(item => [item.event, item.unsent, item.error]),
+    [[{ ...event, title: 'New title', start: { value: '2026-12-28T08:00:00+01:00' } }, false, undefined]])
+  assert.deepEqual([...atomic.rows.keys()], [changed])
+  assert.equal(atomic.rows.get(changed).get(sourceId), undefined)
 })
 
 test('moves to Atomic only what keeps its time, and a series with its changed days or not at all', async () => {
@@ -351,6 +418,8 @@ test('moves to Atomic only what keeps its time, and a series with its changed da
   const rules = ['FREQ=DAILY;COUNT=3']
   await store.create(meeting)
   await store.create(floating)
+  // The same but for the uid.
+  await store.create({ ...meeting, uid: 'm2' })
   await store.create({ ...meeting, uid: 'r', title: 'Repeats', recurrence: { rules } })
   await store.create({ ...event, uid: 's', title: 'Series', recurrence: { rules } })
   await store.create({ ...event, uid: 's', title: 'Changed day', recurrenceId: { value: '2026-12-29' }, start: { value: '2026-12-30' } })
@@ -358,11 +427,12 @@ test('moves to Atomic only what keeps its time, and a series with its changed da
   const atomic = fakeAtomic()
   await connect(atomic)
   const { moved, stayed } = await store.moveAll()
-  assert.equal(moved, 2)
+  assert.equal(moved, 3)
   assert.deepEqual(stayed.map(({ title }) => title).sort(), ['Changed day', 'Floating', 'Floating series', 'Series'])
   await store.sync()
-  assert.deepEqual((await native(store)).map(item => item.event.title).sort(), ['Meeting', 'Repeats'])
-  assert.deepEqual((await native(store)).find(item => item.event.title === 'Repeats').event.start, meeting.start)
+  const events = Object.fromEntries((await native(store)).map(({ event }) => [event.uid, event]))
+  assert.deepEqual(events, { m: meeting, m2: { ...meeting, uid: 'm2' }, r: { ...meeting, uid: 'r', title: 'Repeats', recurrence: events.r.recurrence } })
+  assert.deepEqual(events.r.recurrence.rules, rules)
 })
 
 test('remembers an edit that another device replaced, and saves it again', async () => {
