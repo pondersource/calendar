@@ -18,7 +18,7 @@ What is specific to this app. The rules that all our forks share are in
 | `src/storage.js` | The events of the connected storage, and moving the JSON events. |
 | `src/native.js` | How an event goes into the own format of a storage and comes back. |
 | `src/replaced.js` | Remembers an edit that rs.js replaced with one from another device (a `conflict` event), and the notice that offers it back. Contacts has the same file. |
-| `vendor/data-modules-7885378.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 7885378 (merged in [PR 36](https://github.com/pondersource/data-modules/pull/36)). A script of its own that sets `PonderSourceModules`. |
+| `vendor/data-modules-85baf0b.js` | `remotestorage/dist/modules.js` of [pondersource/data-modules](https://github.com/pondersource/data-modules), commit 85baf0b ([PR 38](https://github.com/pondersource/data-modules/pull/38)). A script of its own that sets `PonderSourceModules`. |
 | `atomic/calendar-<version>.js` | The version for an Atomic drive: one module that exports `view()`, with no build step. `src/dates.js` uses its date functions. |
 
 ## Storage
@@ -34,14 +34,20 @@ What is specific to this app. The rules that all our forks share are in
   same field, both versions stay and the second gets a new uid.
 - `IDENTITY` has every field that a person can see, not only the uid. The session
   uses it to find an event of which the answer got lost. Only the uid would not
-  do, because an event in Atomic has none.
-- Atomic's `event-v1` has no field for the uid, for a time zone outside a series,
-  or for a changed day of a series. So a single event is saved with the offset of
-  its time zone, which keeps the moment. An event without a known zone and a
-  changed day are refused, with the reason. A series keeps its named zone.
+  do, because an older row in Atomic has none.
+- On Atomic the module keeps the uid and the names of the time zones next to the
+  fields of `event-v1`. A single event keeps those names only if it has a length,
+  or no end. `newRecord` therefore gives an event that ends when it starts the
+  offset of its time zone, which keeps the moment. It does the same when only one
+  of the two times has a named zone, or when the clock change skips a time. An event
+  without a known zone and a changed day of a series are refused, with the reason.
+- The module gives the address of a row in Atomic as the uid when the row has none,
+  as those that version 7885378 of the module saved. `records()` leaves that out
+  of the record, so that it stays equal to the copy that a device already has. Else
+  a deletion that was still waiting there would look like a conflict.
 - `moveAll()` moves the JSON events. It deletes an original only after `adopt()`
   read the new version back complete. The events of one uid move together or not
-  at all. On Atomic two events that are equal but for the uid become one.
+  at all.
 - A login on Linked Web Storage doesn't survive a reload. The page then shows the
   copy, and says that there is no connection.
 - Only `/calendar/events/` is cached, because on a Solid Pod `/calendar/` also

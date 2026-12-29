@@ -205,8 +205,7 @@ function moveText() {
   const { backend, connected, error } = STORE.status
   const old = EVENTS.filter((item) => item.source === 'json').length
   if (!backend || !old || !MOVING && (!connected || error)) return ''
-  return `${count(old, 'event is', 'events are')} in a file format that only this app and related apps read.` +
-    (backend === 'atomic' ? ' Atomic keeps the time of an event, but not the name of its time zone.' : '')
+  return `${count(old, 'event is', 'events are')} in a file format that only this app and related apps read.`
 }
 
 async function moveEvents() {
